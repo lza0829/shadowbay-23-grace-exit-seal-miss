@@ -93,10 +93,11 @@ def test_窗外_旧指纹拒令_说明带轮号与截止时刻(端):
     rot = _轮换设宽限(端, 秒=60)
     轮号, 截止 = rot["轮号"], rot["宽限截止"]
 
-    
+
     import sqlite3
 
     con = sqlite3.connect(app_db.库路径)
+    con.execute("UPDATE 离窗封印表 SET 宽限截止='2001-09-09T00:00:00Z' WHERE 轮号=?", (轮号,))
     con.execute("UPDATE 凭证轮 SET 宽限截止='2001-09-09T00:00:00Z' WHERE 轮号=?", (轮号,))
     con.execute("UPDATE 宽限窗 SET 截止时='2001-09-09T00:00:00Z' WHERE 轮号=?", (轮号,))
     con.commit()
@@ -126,6 +127,7 @@ def test_窗外_新指纹对照仍受理(端):
     import sqlite3
 
     con = sqlite3.connect(app_db.库路径)
+    con.execute("UPDATE 离窗封印表 SET 宽限截止='2001-09-09T00:00:00Z' WHERE 轮号=?", (轮号,))
     con.execute("UPDATE 凭证轮 SET 宽限截止='2001-09-09T00:00:00Z' WHERE 轮号=?", (轮号,))
     con.commit()
     con.close()

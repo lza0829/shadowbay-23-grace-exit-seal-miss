@@ -7,7 +7,7 @@ function 解析(s) {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
-function 轮时间线({ 轮, now }) {
+function 轮时间线({ 轮, now, 凭证 }) {
   const 起 = 解析(轮.宽限起 || 轮.生效时);
   const 止 = 解析(轮.宽限截止 || 轮.生效时);
   const 硬切 = 轮.模式 === "硬切" || Number(轮.宽限秒数 || 0) === 0;
@@ -51,6 +51,11 @@ function 轮时间线({ 轮, now }) {
       <div className={"线态 " + (态 === "宽限中" ? "好" : 态 === "已出窗" ? "坏" : "淡")}>
         当前：{态}
         {轮.宽限秒数 != null ? ` · 宽限 ${轮.宽限秒数}s` : ""}
+        {凭证 ? (
+          <span className="淡 mono"> · 截止凭证 {凭证.凭证号}{凭证.短延票 ? ` · 短延票 ${凭证.短延票}` : ""}</span>
+        ) : (
+          <span className="坏"> · 截止凭证缺失</span>
+        )}
       </div>
     </div>
   );
@@ -81,6 +86,7 @@ function 鉴证卡({ v }) {
 export default function 凭证轮() {
   const [rows, setRows] = useState([]);
   const [wins, setWins] = useState([]);
+  const [seals, setSeals] = useState([]);
   const [cfg, setCfg] = useState(null);
   const [msg, setMsg] = useState("");
   const [now, setNow] = useState(new Date());
@@ -88,22 +94,28 @@ export default function 凭证轮() {
   const [配置秒, set配置秒] = useState("");
   const [设备键, set设备键] = useState("dev-bay-01");
   const [新指纹, set新指纹] = useState("fp-rotated-02");
-  const [轮秒, set轮秒] = useState("30");
+  const [轮秒, set轮秒] = useState("");
   const [鉴指纹, set鉴指纹] = useState("");
   const [lastRound, setLastRound] = useState(null);
   const [verdict, setVerdict] = useState(null);
   const timer = useRef(null);
 
   const 刷 = async () => {
-    const [rs, ws, cf] = await Promise.all([
+    const [rs, ws, cf, ss] = await Promise.all([
       get("/凭证轮"),
       get("/宽限窗").catch(() => []),
       get("/宽限配置").catch(() => null),
+      get("/截止凭证").catch(() => []),
     ]);
     setRows(rs);
     setWins(ws || []);
     setCfg(cf);
-    if (cf && 配置秒 === "") set配置秒(String(cf.宽限秒数 ?? 0));
+    setSeals(ss || []);
+    if (cf && 配置秒 === "") {
+      set配置秒(String(cf.宽限秒数 ?? 0));
+      // 轮秒仅作输入初值，取自库内配置，绝不写死秒数。
+      set轮秒((v) => (v === "" ? String(cf.宽限秒数 ?? 0) : v));
+    }
   };
 
   useEffect(() => {
@@ -124,22 +136,22 @@ export default function 凭证轮() {
     post("/凭证轮/轮换", {
       设备键,
       新指纹,
-      宽限秒数: Number(轮秒 || 0),
+      宽限秒数: 轮秒 === "" ? undefined : Number(轮秒),
     })
       .then((x) => {
         setLastRound(x);
         set鉴指纹(x.旧指纹);
-        setMsg(`轮号 ${x.轮号} · 宽限截止 ${x.宽限截止}`);
+        setMsg(`轮号 ${x.轮号} · 宽限截止 ${x.宽限截止} · 截止凭证 ${x.截止凭证}`);
         return 刷();
       })
       .catch((e) => setMsg(String(e)));
 
   const 预置轮换 = () =>
-    post("/演示/宽限轮换", { 设备键, 宽限秒数: Number(轮秒 || 30) })
+    post("/演示/宽限轮换", { 设备键, 宽限秒数: 轮秒 === "" ? undefined : Number(轮秒) })
       .then((x) => {
         setLastRound(x);
         set鉴指纹(x.旧指纹);
-        setMsg(`预置完成 ${x.轮号} · 旧指纹 ${x.旧指纹} · 截止 ${x.宽限截止}`);
+        setMsg(`预置完成 ${x.轮号} · 旧指纹 ${x.旧指纹} · 截止 ${x.宽限截止} · 截止凭证 ${x.截止凭证}`);
         return 刷();
       })
       .catch((e) => setMsg(String(e)));
@@ -157,6 +169,12 @@ export default function 凭证轮() {
     wins.forEach((w) => (m[w.轮号] = w));
     return m;
   }, [wins]);
+
+  const 凭证表 = useMemo(() => {
+    const m = {};
+    seals.forEach((s) => (m[s.轮号] = s));
+    return m;
+  }, [seals]);
 
   return (
     <div>
@@ -249,7 +267,7 @@ export default function 凭证轮() {
                 </span>
               )}
             </div>
-            <轮时间线 轮={r} now={now} />
+            <轮时间线 轮={r} now={now} 凭证={凭证表[r.轮号]} />
           </section>
         ))}
       </div>

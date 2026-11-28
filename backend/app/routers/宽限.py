@@ -13,6 +13,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 
 from app.modules import 凭证宽限期 as G
+from app.modules import 离窗封印 as S
 
 router = APIRouter()
 
@@ -196,8 +197,9 @@ def 列鉴证记录():
 
 
 
-@router.get("/凭证轮/{轮号}")
-def 轮明细(轮号: str):
+@router.get("/凭证轮/{round}")
+def 轮明细(round: str):
+    轮号 = round
     with G.事务() as c:
         r = c.execute("SELECT * FROM 凭证轮 WHERE 轮号=?", (轮号,)).fetchone()
         if not r:
@@ -210,7 +212,8 @@ def 轮明细(轮号: str):
         return d
 
 
-async def _改单轮宽限(轮号: str, request: Request):
+async def _改单轮宽限(round: str, request: Request):
+    轮号 = round
     p = await 取参(request)
     try:
         秒 = G.取请求宽限秒数(p)
@@ -226,6 +229,15 @@ async def _改单轮宽限(轮号: str, request: Request):
             if 模式 == G.模式_硬切:
                 秒 = 0
                 截止 = 起
+            # 鉴权唯一证据源是截止凭证行：改宽限必须同改该行，
+            # 凭证轮/宽限窗列仅作时间线展示物化，不参与鉴权。
+            seal = S.取截止凭证(c, 轮号=轮号)
+            if seal is None:
+                raise HTTPException(409, "截止凭证缺失，不能改宽限（须重新轮换）")
+            c.execute(
+                "UPDATE 离窗封印表 SET 宽限秒数=?, 宽限起=?, 宽限截止=?, 模式=? WHERE 轮号=?",
+                (秒, 起, 截止, 模式, 轮号),
+            )
             c.execute(
                 "UPDATE 凭证轮 SET 宽限秒数=?, 宽限截止=?, 模式=? WHERE 轮号=?",
                 (秒, 截止, 模式, 轮号),
@@ -234,15 +246,17 @@ async def _改单轮宽限(轮号: str, request: Request):
                 "UPDATE 宽限窗 SET 宽限秒数=?, 截止时=?, 模式=? WHERE 轮号=?",
                 (秒, 截止, 模式, 轮号),
             )
-            G.写审计(c, "改单轮宽限", 轮号, r["宽限截止"], 截止, f"宽限秒数={秒} 模式={模式}")
-            return {"ok": True, "轮号": 轮号, "宽限秒数": 秒, "宽限截止": 截止, "模式": 模式}
+            G.写审计(c, "改单轮宽限", 轮号, r["宽限截止"], 截止,
+                  f"宽限秒数={秒} 模式={模式} 截止凭证={seal['凭证号']}")
+            return {"ok": True, "轮号": 轮号, "宽限秒数": 秒, "宽限截止": 截止,
+                    "模式": 模式, "截止凭证": seal["凭证号"]}
     except ValueError as e:
         raise HTTPException(400, str(e))
 
 
-router.post("/凭证轮/{轮号}/宽限")(_改单轮宽限)
-router.post("/凭证轮/{轮号}/改宽限")(_改单轮宽限)
-router.patch("/凭证轮/{轮号}")(_改单轮宽限)
+router.post("/凭证轮/{round}/宽限")(_改单轮宽限)
+router.post("/凭证轮/{round}/改宽限")(_改单轮宽限)
+router.patch("/凭证轮/{round}")(_改单轮宽限)
 
 
 
@@ -368,3 +382,118 @@ async def 演示宽限轮换(request: Request):
             新指纹 = f"{新指纹}-{uuid.uuid4().hex[:6]}"
             r = G.轮换并设宽限(c, 设备键=键, 新指纹=新指纹, 宽限秒数=秒, 模式=p.get("模式"))
         return r
+
+
+# ---------------------------------------------------------------------------
+# 截止凭证表 / 宽限截止台 / 短延票 / 拒令计数
+# ---------------------------------------------------------------------------
+@router.get("/截止凭证")
+@router.get("/截止凭证表")
+@router.get("/离窗封印")
+@router.get("/离窗封印/表")
+@router.get("/凭证宽限期/截止凭证")
+def 列截止凭证(轮号: str | None = None, 设备键: str | None = None,
+             limit: int = 200, offset: int = 0):
+    with G.事务() as c:
+        return S.列截止凭证(c, 轮号=轮号, 设备键=设备键, limit=limit, offset=offset)
+
+
+@router.get("/宽限截止台")
+@router.get("/截止台")
+@router.get("/凭证宽限期/截止台")
+def 宽限截止台(轮号: str | None = None, 设备键: str | None = None):
+    """宽限截止台：可回翻截止时刻，逐行挂截止凭证主键。"""
+    with G.事务() as c:
+        行们 = S.列截止凭证(c, 轮号=轮号, 设备键=设备键, limit=500)
+        明细 = []
+        for r in 行们:
+            轮 = c.execute("SELECT * FROM 凭证轮 WHERE 轮号=?", (r["轮号"],)).fetchone()
+            明细.append({
+                "轮号": r["轮号"],
+                "设备键": r["设备键"],
+                "截止凭证主键": r["截止凭证主键"],
+                "截止凭证": r["凭证号"],
+                "宽限起": r["宽限起"],
+                "宽限截止": r["宽限截止"],
+                "宽限秒数": r["宽限秒数"],
+                "模式": r["模式"],
+                "短延票": r["短延票"],
+                "短延次数": r["短延次数"],
+                "落成时": r["落成时"],
+                "当前状态": r["当前状态"],
+                "新指纹摘要": r["新指纹摘要"],
+                "生效时": 轮["生效时"] if 轮 else "",
+            })
+        return {
+            "截止凭证表": 明细,
+            "回翻": 明细,
+            "证据源": "截止凭证表",
+            "计数": len(明细),
+        }
+
+
+@router.get("/拒令计数")
+@router.get("/截止凭证/拒令计数")
+@router.get("/凭证宽限期/拒令计数")
+def 拒令计数(轮号: str | None = None, 汇总: bool = False):
+    with G.事务() as c:
+        if 汇总 or not 轮号:
+            return S.拒令计数汇总(c)
+        return S.拒令计数(c, 轮号=轮号)
+
+
+@router.get("/截止凭证/{round}")
+def 单轮截止凭证(round: str):
+    轮号 = round
+    with G.事务() as c:
+        seal = S.取截止凭证(c, 轮号=轮号)
+        if seal is None:
+            raise HTTPException(404, "截止凭证不存在")
+        d = dict(seal)
+        d["当前状态"] = S.凭证状态(seal)
+        d["截止凭证主键"] = d.get("编号")
+        return d
+
+
+async def _抹截止凭证(request: Request, round: str | None = None):
+    p = await 取参(request)
+    轮号 = round or p.get("轮号") or p.get("round") or p.get("round_id")
+    凭证号 = p.get("凭证号") or p.get("seal_id")
+    if not 轮号 and not 凭证号:
+        raise HTTPException(422, "缺少 轮号 或 凭证号")
+    with G.事务() as c:
+        已抹 = S.注销截止凭证(c, 轮号=轮号, 凭证号=凭证号)
+        G.写审计(c, "抹截止凭证", 轮号 or 凭证号 or "",
+                "存在" if 已抹 else "无", "已抹",
+                "夹具：过窗抹凭证后再打旧指纹须整拒")
+        return {"ok": True, "已抹": 已抹, "轮号": 轮号 or "", "凭证号": 凭证号 or ""}
+
+
+router.delete("/截止凭证/{round}")(_抹截止凭证)
+router.post("/截止凭证/{round}/抹除")(_抹截止凭证)
+router.post("/离窗封印/抹")(_抹截止凭证)
+router.post("/凭证宽限期/抹截止凭证")(_抹截止凭证)
+
+
+async def _核销短延票(request: Request, round: str | None = None):
+    p = await 取参(request)
+    轮号 = str(round or p.get("轮号") or p.get("round") or p.get("round_id") or "")
+    if not 轮号:
+        raise HTTPException(422, "缺少 轮号")
+    秒 = p.get("短延秒数", p.get("短延秒", p.get("seconds", 0)))
+    try:
+        秒 = int(秒 or 0)
+        with G.事务() as c:
+            return S.核销短延票(
+                c, 轮号=轮号, 设备键=str(p.get("设备键") or ""),
+                短延秒数=秒, 写审计=G.写审计,
+            )
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+router.post("/短延票/核销")(_核销短延票)
+router.post("/截止凭证/{round}/短延")(_核销短延票)
+router.post("/凭证宽限期/短延票")(_核销短延票)

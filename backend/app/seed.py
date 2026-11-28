@@ -163,12 +163,15 @@ def 初始化库() -> None:
     c = 连接()
     c.executescript(建表)
     迁移列(c)
+    from app.modules import 离窗封印 as _seal
+
+    _seal.初始化(c)
     c.execute("INSERT OR IGNORE INTO 宽限配置(键, 值) VALUES ('默认宽限秒数', '0')")
     c.execute("INSERT OR IGNORE INTO 设置(键, 值) VALUES ('宽限秒数', '0')")
     c.execute("INSERT OR IGNORE INTO 设置(键, 值) VALUES ('默认宽限秒数', '0')")
     c.execute("DELETE FROM 空桩")
     c.executemany("INSERT INTO 空桩(名, 状态) VALUES (?, ?)", [(s, "空桩") for s in STUBS])
-    
+
     c.execute("UPDATE 空桩 SET 状态='已实装' WHERE 名='凭证宽限期'")
     c.commit()
     c.close()

@@ -297,6 +297,9 @@ def 轮换凭证(body: 轮换入):
             )
     except G.设备不存在:
         raise HTTPException(400, "设备不在册")
+    except G.鉴权不确定 as e:
+        # 截止凭证未落成即失败闭：事务已回滚，绝不留下半截轮换。
+        raise HTTPException(503, f"截止凭证未落成，轮换失败闭：{e}")
     except ValueError as e:
         raise HTTPException(400, str(e))
 
